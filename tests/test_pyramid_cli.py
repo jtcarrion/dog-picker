@@ -86,3 +86,8 @@ def test_pyramid_output_reads_in_jolt(tmp_path):
     table = star_mod.read_star_table(tmp_path / "p" / "TS_9" / "TS_9_picks.star",
                                      required=["rlnMicrographName", "rlnCoordinateX", "rlnCoordinateY"])
     assert {pipeline.tilt_index_from_name(n) for n in table["rlnMicrographName"].astype(str)} == set(range(1, 13))
+
+
+def test_parse_ring_rejects_zero_inner():
+    with pytest.raises(SystemExit):
+        parse_ring("0/120")

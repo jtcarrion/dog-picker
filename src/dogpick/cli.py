@@ -150,8 +150,8 @@ def parse_ring(text: str) -> tuple[float, float, float]:
         raise SystemExit(f"--ring {text!r}: expected DIN/DOUT or DIN/DOUT:DOUTMAX in Angstrom") from None
     if len(outs) == 1:
         outs *= 2
-    if len(outs) != 2 or not 0 <= din < outs[0] <= outs[1]:
-        raise SystemExit(f"--ring {text!r}: expected 0 <= DIN < DOUT <= DOUTMAX")
+    if len(outs) != 2 or not 0 < din < outs[0] <= outs[1]:
+        raise SystemExit(f"--ring {text!r}: expected 0 < DIN < DOUT <= DOUTMAX (solid particles: use --blob)")
     return din, outs[0], outs[1]
 
 

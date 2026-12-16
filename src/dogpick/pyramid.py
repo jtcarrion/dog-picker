@@ -101,31 +101,41 @@ def pick_image(image: np.ndarray, params: PyramidParams) -> np.ndarray:
     if min(hgt, wid) <= 2 * max(k.radius_px for k in bank):
         return np.empty((0, 5))
     resp = correlate_bank(img, bank)
-    # gamma corrects the size bias WITHIN one size range, relative to that spec's own smallest level; it never
-    # rescales one spec against another (a bank-wide reference let small blobs outscore large rings, CZI round 1)
+    # Two scores per level:
+    #   zu = plain robust z (dogpick tilt's score): compared ACROSS specs, reported, ranked;
+    #   zc = zu * (d / d_min of its own spec)**gamma: compared only WITHIN a spec, to choose the level (size).
+    # gamma must never bias one spec against another (bank-wide: CZI round 1; per-spec but shared: final review).
+    zu = np.stack([-r / _scale(r) for r in resp])
     d_ref = {}
     for k in bank:
         d_ref[k.spec_index] = min(d_ref.get(k.spec_index, k.d_px), k.d_px)
-    z = np.stack([-r / _scale(r) * (k.d_px / d_ref[k.spec_index]) ** SCALE_GAMMA[k.profile]
-                  for r, k in zip(resp, bank)])
-    # best[i] = max over k of maximum_filter(z[k], 2*round(wf*max(d_i, d_k)/2)+1), computed exactly with 2L filters:
-    # levels with d_k <= d_i share level i's window, and max commutes with a same-size maximum filter, so they
-    # are one filter of their running maximum; levels with d_k > d_i use their own window, independent of i.
+    zc = np.stack([z * (k.d_px / d_ref[k.spec_index]) ** SCALE_GAMMA[k.profile] for z, k in zip(zu, bank)])
+    spec = np.array([k.spec_index for k in bank])
+
     def half(d):
         return max(1, int(round(params.window_frac * d / 2.0)))
 
     ds = np.array([k.d_px for k in bank])
-    own = {k: maximum_filter(z[k], size=2 * half(ds[k]) + 1) for k in range(len(bank))}
-    best = []
-    for i in range(len(bank)):
-        below = z[ds <= ds[i]].max(axis=0)
-        b_i = maximum_filter(below, size=2 * half(ds[i]) + 1)
-        for k in np.nonzero(ds > ds[i])[0]:
-            b_i = np.maximum(b_i, own[k])
-        best.append(b_i)
+
+    # best over a group of levels G at level i: max over k in G of maximum_filter(z[k], 2*half(max(d_i, d_k))+1),
+    # computed exactly with 2 filters per level: levels with d_k <= d_i share level i's window (max commutes with a
+    # same-size maximum filter), levels with d_k > d_i use their own window, independent of i.
+    def group_best(z, group, own, i):
+        lower = group & (ds <= ds[i])
+        out = maximum_filter(z[lower].max(axis=0), size=2 * half(ds[i]) + 1) if lower.any() else None
+        for k in np.nonzero(group & (ds > ds[i]))[0]:
+            out = own[k] if out is None else np.maximum(out, own[k])
+        return out
+
+    own_c = {k: maximum_filter(zc[k], size=2 * half(ds[k]) + 1) for k in range(len(bank))}
+    own_u = {k: maximum_filter(zu[k], size=2 * half(ds[k]) + 1) for k in range(len(bank))}
     rows = []
     for i, ki in enumerate(bank):
-        mask = (z[i] >= best[i]) & (resp[i] < 0)
+        same = spec == spec[i]
+        mask = (zc[i] >= group_best(zc, same, own_c, i)) & (resp[i] < 0)
+        other = group_best(zu, ~same, own_u, i)
+        if other is not None:
+            mask &= zu[i] >= other
         b = ki.border_px
         if hgt <= 2 * b or wid <= 2 * b:
             continue
@@ -144,16 +154,16 @@ def pick_image(image: np.ndarray, params: PyramidParams) -> np.ndarray:
             iy, ix = iy[keep], ix[keep]
         diam = np.full(len(iy), ki.d_px)
         if params.refine_size and len(iy):
-            prev = i - 1 if i > 0 and bank[i - 1].spec_index == ki.spec_index and bank[i - 1].shape == ki.shape else None
-            nxt = i + 1 if i + 1 < len(bank) and bank[i + 1].spec_index == ki.spec_index \
-                and bank[i + 1].shape == ki.shape else None
-            if prev is not None and nxt is not None:
-                lx = np.log([bank[prev].d_px, ki.d_px, bank[nxt].d_px])
+            levels = sorted(np.nonzero(spec == spec[i])[0], key=lambda k: ds[k])     # neighbours within the spec
+            pos = levels.index(i)
+            if 0 < pos < len(levels) - 1:
+                prev, nxt = levels[pos - 1], levels[pos + 1]
+                lx = np.log([ds[prev], ki.d_px, ds[nxt]])
                 for n, (y, x) in enumerate(zip(iy, ix)):
-                    v = _parabola_vertex(lx, (z[prev, y, x], z[i, y, x], z[nxt, y, x]))
+                    v = _parabola_vertex(lx, (zc[prev, y, x], zc[i, y, x], zc[nxt, y, x]))
                     if v is not None and lx[0] <= v <= lx[2]:
                         diam[n] = float(np.exp(v))
-        rows.append(np.column_stack([ix, iy, z[i, iy, ix], np.full(len(iy), i), diam]))
+        rows.append(np.column_stack([ix, iy, zu[i, iy, ix], np.full(len(iy), i), diam]))
     if not rows:
         return np.empty((0, 5))
     picks = np.vstack(rows).astype(float)

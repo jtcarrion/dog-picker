@@ -80,3 +80,9 @@ def test_blob_profiles():
     assert build_bank([], [(8, 12, 12)], 4)[0].profile == "ring"
     with pytest.raises(ValueError):
         build_bank([(12, 12)], [], 4, blob_profile="gauss")
+
+
+def test_ring_spec_needs_inner_diameter():
+    """Final review Important 2: a ring with d_in = 0 equals the disk blob kernel and would double-count."""
+    with pytest.raises(ValueError, match="--blob"):
+        build_bank([], [(0, 12, 12)], 4)

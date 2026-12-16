@@ -115,6 +115,8 @@ def build_bank(blobs: list[tuple[float, float]], rings: list[tuple[float, float,
             for d in level_diameters(s[0], s[1], levels_per_octave):
                 items.append((shape, idx, d, None))
         else:
+            if s[0] <= 0:
+                raise ValueError(f"ring inner diameter must be > 0 (got {s[0]}); use --blob for solid particles")
             ratio = s[0] / s[1]
             for d in level_diameters(s[1], s[2], levels_per_octave):
                 items.append((shape, idx, d, ratio * d))

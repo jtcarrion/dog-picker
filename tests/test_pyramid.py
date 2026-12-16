@@ -153,16 +153,20 @@ def test_fast_suppression_equals_brute_force():
     got = pick_image(img, params)
     prep = _prepare(img, False)
     resp = correlate_bank(prep, bank)
+    zu = np.stack([-r / _scale(r) for r in resp])
     d_ref = {}
     for k in bank:
         d_ref[k.spec_index] = min(d_ref.get(k.spec_index, k.d_px), k.d_px)
-    z = np.stack([-r / _scale(r) * (k.d_px / d_ref[k.spec_index]) ** SCALE_GAMMA[k.profile]
-                  for r, k in zip(resp, bank)])
+    zc = np.stack([z * (k.d_px / d_ref[k.spec_index]) ** SCALE_GAMMA[k.profile] for z, k in zip(zu, bank)])
     ref = set()
     for i, ki in enumerate(bank):
-        best = np.max([maximum_filter(z[k], size=2 * max(1, int(round(0.5 * max(ki.d_px, kk.d_px) / 2))) + 1)
-                       for k, kk in enumerate(bank)], axis=0)
-        m = (z[i] >= best) & (resp[i] < 0)
+        m = resp[i] < 0
+        for k, kk in enumerate(bank):
+            size = 2 * max(1, int(round(0.5 * max(ki.d_px, kk.d_px) / 2))) + 1
+            if kk.spec_index == ki.spec_index:
+                m &= zc[i] >= maximum_filter(zc[k], size=size)
+            else:
+                m &= zu[i] >= maximum_filter(zu[k], size=size)
         b = ki.border_px
         m[:b, :] = m[-b:, :] = m[:, :b] = m[:, -b:] = False
         ref |= {(int(x), int(y), i) for y, x in zip(*np.nonzero(m))}
@@ -180,3 +184,27 @@ def test_scale_correction_is_per_spec_not_bank_wide():
     rings_ok = sum(1 for x, y, _, din in objs if din > 0
                    and (p := _near(pk, x, y, 3)) is not None and bank[int(p[3])].shape == "ring")
     assert rings_ok >= 8
+
+
+def test_both_labels_with_blob_range():
+    """Final review Critical 1: a blob RANGE competing with a single-size ring must still label solid disks
+    as blobs (gamma may only pick the level within a range, never bias one spec against another)."""
+    img, objs = _ring_disk_scene(seed=6)
+    for blobs in ([(12, 24)], [(6, 24)]):
+        bank = tuple(build_bank(blobs, [(14, 24, 24)], 4))
+        pk = pick_image(img, PyramidParams(bank=bank, top_k=None))
+        correct = sum(1 for x, y, _, din in objs
+                      if (p := _near(pk, x, y, 3)) is not None
+                      and bank[int(p[3])].shape == ("ring" if din > 0 else "blob"))
+        assert correct >= 0.95 * len(objs), (blobs, correct)
+
+
+def test_refine_size_uses_neighbours_within_spec():
+    """Final review Important 3: levels interleaved with another spec's levels still get refined sizes."""
+    objs = [(45 + 80 * i, 45 + 80 * j, 17, 0) for i in range(4) for j in range(4)]
+    img = _objects((340, 340), objs, noise=0.5, seed=4)
+    bank = tuple(build_bank([(12, 30), (16.5, 17.5)], [], 4))   # second spec interleaves near 17 px
+    pk = pick_image(img, PyramidParams(bank=bank, top_k=None, refine_size=True))
+    sizes = [p[4] for x, y, _, _ in objs if (p := _near(pk, x, y, 3)) is not None and bank[int(p[3])].spec_index == 0]
+    levels = {k.d_px for k in bank}
+    assert sizes and any(round(s, 6) not in {round(v, 6) for v in levels} for s in sizes)
