@@ -55,6 +55,38 @@ jolt import ... --picks_2d "picks/{ts}/{ts}_picks.star"
 - End to end through JOLT on CZI DS-10441 (27 TS): F-β4 0.683 with the defaults (0.658 with
   `--window_frac 1`).
 
+## `dogpick pyramid`: blobs, rings and size ranges in one search (experimental)
+
+One search engine for every shape. Each shape is a zero-mean radial kernel built from sizes in Å:
+- a **blob** is a disk template (or, with `--blob_profile dog`, the `dogpick tilt` DoG);
+- a **ring** is a soft annulus with a lighter centre and surround, for hollow particles seen end-on.
+
+A size range becomes several levels (`--levels_per_octave`, default 4).
+
+How it works:
+- All kernels are correlated with each tilt by FFT.
+- Each level is scored with the same robust per-tilt score as `dogpick tilt`.
+- Picks compete across all levels and shapes with one suppression rule, which for a single DoG blob level is exactly
+  `dogpick tilt`.
+- Every pick is labelled with the shape and size that matched.
+
+```bash
+# several particle sizes in one pass
+python -m dogpick pyramid TS_5.st --blob 120:300 --out picks/
+# hollow particles (inner/outer diameter in Å), e.g. two capsid sizes
+python -m dogpick pyramid TS_5.st --ring 80/120 --ring 200/270 --out picks/
+# both: blobs and rings compete, each pick keeps its own label
+python -m dogpick pyramid TS_5.st --blob 120:300 --ring 200/270 --out picks/
+```
+
+**Output:** the `dogpick tilt` columns plus `_dogpickShape` (`blob`/`ring`), `_dogpickDiameterA` and
+`_dogpickInnerDiameterA` (`0.00` for blobs). JOLT reads the file unchanged.
+
+**Notes:**
+- Size labels are approximate (synthetic tests: about 70 % of disks and 94 % of rings land within one level of their
+  true size).
+- `--reject_edges` drops elongated, membrane-like responses.
+
 ## Test
 
 ```bash
