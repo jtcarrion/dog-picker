@@ -66,12 +66,16 @@ def ring_geometry(d_in_px: float, d_out_px: float) -> tuple[float, float, float,
 
 
 def ring_kernel(d_in_px: float, d_out_px: float) -> np.ndarray:
-    """Zero-mean, unit-L2 matched template of a dark annulus with soft (erf) edges on a lighter surround."""
+    """Zero-mean, unit-L2 matched template of an annulus with soft (erf) edges on a surround.
+
+    Positive on the wall (where the particle's density is), negative inside and outside, like the blob DoG's
+    positive centre lobe; so a *dark* ring gives a negative response, the dogpick convention for every kernel.
+    """
     r_in, r_out, e, _h, big_r = ring_geometry(d_in_px, d_out_px)
     n = int(math.ceil(big_r))
     yy, xx = np.mgrid[-n : n + 1, -n : n + 1]
     r = np.hypot(xx, yy)
-    p = -(ndtr((r - r_in) / e) - ndtr((r - r_out) / e))
+    p = ndtr((r - r_in) / e) - ndtr((r - r_out) / e)
     inside = r <= big_r
     k = np.where(inside, p - p[inside].mean(), 0.0)
     return k / np.linalg.norm(k)
@@ -83,6 +87,7 @@ class Kernel:
     d_px: float                # blob diameter, or ring outer diameter
     d_in_px: float | None      # ring inner diameter (None for blobs)
     spec_index: int            # which user spec (size range) this level belongs to
+    profile: str               # "disk" or "dog" for blobs, "ring" for rings (the template family)
     radius_px: int             # half-size of the weights array
     border_px: int             # picks closer than this to the image edge are dropped
     weights: np.ndarray
@@ -92,11 +97,16 @@ class Kernel:
         return self.d_px / 2.0
 
 
+BLOB_PROFILES = ("disk", "dog")
+
+
 def build_bank(blobs: list[tuple[float, float]], rings: list[tuple[float, float, float]],
-               levels_per_octave: int) -> list[Kernel]:
+               levels_per_octave: int, blob_profile: str = "disk") -> list[Kernel]:
     """Kernels for every level of every spec: blobs first, then rings, each by ascending size; exact duplicates
     (same shape and diameters to 0.01 px) are kept once. Blob spec = (d_min, d_max); ring spec = (d_in, d_out_min,
     d_out_max) with the inner/outer ratio of the first level kept across the range."""
+    if blob_profile not in BLOB_PROFILES:
+        raise ValueError(f"blob_profile must be one of {BLOB_PROFILES}, got {blob_profile!r}")
     seen, out = set(), []
     specs = [("blob", i, s) for i, s in enumerate(blobs)] + [("ring", len(blobs) + i, s) for i, s in enumerate(rings)]
     items = []
@@ -115,10 +125,15 @@ def build_bank(blobs: list[tuple[float, float]], rings: list[tuple[float, float,
             continue
         seen.add(key)
         if shape == "blob":
-            w = blob_kernel(d)
-            border = max(1, int(round(d / 2.0)))
+            # disk = matched template of the ring family (d_in = 0): fair blob-vs-ring comparison, better sizes;
+            # dog = dogpick tilt's filter (a single dog level reproduces dogpick tilt exactly)
+            w = ring_kernel(0.0, d) if blob_profile == "disk" else blob_kernel(d)
+            if blob_profile == "disk" and d < MIN_BLOB_PX:
+                raise ValueError(f"blob diameter {d:.2f} px is below the {MIN_BLOB_PX} px minimum")
+            border, profile = max(1, int(round(d / 2.0))), blob_profile
         else:
             w = ring_kernel(din, d)
-            border = int(math.ceil(d / 2.0))
-        out.append(Kernel(shape, float(d), None if din is None else float(din), idx, w.shape[0] // 2, border, w))
+            border, profile = int(math.ceil(d / 2.0)), "ring"
+        out.append(Kernel(shape, float(d), None if din is None else float(din), idx, profile, w.shape[0] // 2,
+                          border, w))
     return out
