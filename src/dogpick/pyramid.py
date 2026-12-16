@@ -103,20 +103,24 @@ def pick_image(image: np.ndarray, params: PyramidParams) -> np.ndarray:
     resp = correlate_bank(img, bank)
     d_ref = min(k.d_px for k in bank)
     z = np.stack([-r / _scale(r) * (k.d_px / d_ref) ** SCALE_GAMMA[k.profile] for r, k in zip(resp, bank)])
-    halves = {}
-    for i, ki in enumerate(bank):
-        for j, kj in enumerate(bank):
-            halves[i, j] = max(1, int(round(params.window_frac * max(ki.d_px, kj.d_px) / 2.0)))
-    filtered: dict[tuple[int, int], np.ndarray] = {}
+    # best[i] = max over k of maximum_filter(z[k], 2*round(wf*max(d_i, d_k)/2)+1), computed exactly with 2L filters:
+    # levels with d_k <= d_i share level i's window, and max commutes with a same-size maximum filter, so they
+    # are one filter of their running maximum; levels with d_k > d_i use their own window, independent of i.
+    def half(d):
+        return max(1, int(round(params.window_frac * d / 2.0)))
+
+    ds = np.array([k.d_px for k in bank])
+    own = {k: maximum_filter(z[k], size=2 * half(ds[k]) + 1) for k in range(len(bank))}
+    best = []
+    for i in range(len(bank)):
+        below = z[ds <= ds[i]].max(axis=0)
+        b_i = maximum_filter(below, size=2 * half(ds[i]) + 1)
+        for k in np.nonzero(ds > ds[i])[0]:
+            b_i = np.maximum(b_i, own[k])
+        best.append(b_i)
     rows = []
     for i, ki in enumerate(bank):
-        best = None
-        for j in range(len(bank)):
-            key = (j, halves[i, j])
-            if key not in filtered:
-                filtered[key] = maximum_filter(z[j], size=2 * halves[i, j] + 1)
-            best = filtered[key] if best is None else np.maximum(best, filtered[key])
-        mask = (z[i] >= best) & (resp[i] < 0)
+        mask = (z[i] >= best[i]) & (resp[i] < 0)
         b = ki.border_px
         if hgt <= 2 * b or wid <= 2 * b:
             continue

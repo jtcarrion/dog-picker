@@ -140,3 +140,27 @@ def test_reject_edges():
     rej = pick_image(img, PyramidParams(bank=bank, top_k=None, reject_edges=True))
     assert not np.any(np.abs(rej[:, 0] - 100) <= 2)
     assert all(_near(rej, x, y, 2) is not None for x, y in blobs)
+
+
+def test_fast_suppression_equals_brute_force():
+    """The 2L-filter suppression equals the literal rule (max over all level pairs) on a mixed, multi-level bank."""
+    from scipy.ndimage import maximum_filter
+
+    from dogpick.pyramid import SCALE_GAMMA, _prepare, _scale, correlate_bank
+    img, _ = _ring_disk_scene(seed=7)
+    bank = tuple(build_bank([(12, 30)], [(14, 24, 30)], 4))
+    params = PyramidParams(bank=bank, top_k=None)
+    got = pick_image(img, params)
+    prep = _prepare(img, False)
+    resp = correlate_bank(prep, bank)
+    d_ref = min(k.d_px for k in bank)
+    z = np.stack([-r / _scale(r) * (k.d_px / d_ref) ** SCALE_GAMMA[k.profile] for r, k in zip(resp, bank)])
+    ref = set()
+    for i, ki in enumerate(bank):
+        best = np.max([maximum_filter(z[k], size=2 * max(1, int(round(0.5 * max(ki.d_px, kk.d_px) / 2))) + 1)
+                       for k, kk in enumerate(bank)], axis=0)
+        m = (z[i] >= best) & (resp[i] < 0)
+        b = ki.border_px
+        m[:b, :] = m[-b:, :] = m[:, :b] = m[:, -b:] = False
+        ref |= {(int(x), int(y), i) for y, x in zip(*np.nonzero(m))}
+    assert {(int(x), int(y), int(lv)) for x, y, _, lv, _ in got} == ref
