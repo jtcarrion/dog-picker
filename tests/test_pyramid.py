@@ -153,8 +153,11 @@ def test_fast_suppression_equals_brute_force():
     got = pick_image(img, params)
     prep = _prepare(img, False)
     resp = correlate_bank(prep, bank)
-    d_ref = min(k.d_px for k in bank)
-    z = np.stack([-r / _scale(r) * (k.d_px / d_ref) ** SCALE_GAMMA[k.profile] for r, k in zip(resp, bank)])
+    d_ref = {}
+    for k in bank:
+        d_ref[k.spec_index] = min(d_ref.get(k.spec_index, k.d_px), k.d_px)
+    z = np.stack([-r / _scale(r) * (k.d_px / d_ref[k.spec_index]) ** SCALE_GAMMA[k.profile]
+                  for r, k in zip(resp, bank)])
     ref = set()
     for i, ki in enumerate(bank):
         best = np.max([maximum_filter(z[k], size=2 * max(1, int(round(0.5 * max(ki.d_px, kk.d_px) / 2))) + 1)
@@ -164,3 +167,16 @@ def test_fast_suppression_equals_brute_force():
         m[:b, :] = m[-b:, :] = m[:, :b] = m[:, -b:] = False
         ref |= {(int(x), int(y), i) for y, x in zip(*np.nonzero(m))}
     assert {(int(x), int(y), int(lv)) for x, y, _, lv, _ in got} == ref
+
+
+def test_scale_correction_is_per_spec_not_bank_wide():
+    """Large single-size rings must compete fairly with a small blob range: gamma corrects within one size range
+    only (relative to that spec's own smallest level), never across specs."""
+    objs = [(40 + 70 * i, 40 + 70 * j, 30, 17) for i in range(3) for j in range(3)]        # large rings
+    objs += [(260 + 35 * i, 30 + 35 * j, 8, 0) for i in range(4) for j in range(6)]        # small disks
+    img = _objects((240, 420), objs, noise=0.3, seed=11)
+    bank = tuple(build_bank([(8, 16)], [(17, 30, 30)], 4))
+    pk = pick_image(img, PyramidParams(bank=bank, top_k=None))
+    rings_ok = sum(1 for x, y, _, din in objs if din > 0
+                   and (p := _near(pk, x, y, 3)) is not None and bank[int(p[3])].shape == "ring")
+    assert rings_ok >= 8

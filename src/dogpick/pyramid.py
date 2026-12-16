@@ -22,7 +22,7 @@ from scipy.ndimage import maximum_filter
 from .kernels import Kernel
 
 EDGE_R = 5.0  # edge-response ratio limit for --reject_edges (Lowe used 10 for DoG; disk-template line responses sit at 9-12, round particles at ~4)
-# Scale correction z_l *= (d_l / d_min)**gamma, fitted on SYNTHETIC data only (plan Task 2 Step 5, 2026-12-16):
+# Scale correction z_l *= (d_l / d_min_of_its_spec)**gamma, fitted on SYNTHETIC data only (plan Task 2 Step 5, 2026-12-16):
 # disk/ring matched templates favour too-large levels; gamma = -1 gave nearest-level hit rates of 0.72 (disks) and
 # 0.94 (rings) at noise 0.5-2 vs 0.38 / 0.84 uncorrected. DoG is not improved by any gamma (best 0, 0.61).
 SCALE_GAMMA = {"disk": -1.0, "ring": -1.0, "dog": 0.0}
@@ -101,8 +101,13 @@ def pick_image(image: np.ndarray, params: PyramidParams) -> np.ndarray:
     if min(hgt, wid) <= 2 * max(k.radius_px for k in bank):
         return np.empty((0, 5))
     resp = correlate_bank(img, bank)
-    d_ref = min(k.d_px for k in bank)
-    z = np.stack([-r / _scale(r) * (k.d_px / d_ref) ** SCALE_GAMMA[k.profile] for r, k in zip(resp, bank)])
+    # gamma corrects the size bias WITHIN one size range, relative to that spec's own smallest level; it never
+    # rescales one spec against another (a bank-wide reference let small blobs outscore large rings, CZI round 1)
+    d_ref = {}
+    for k in bank:
+        d_ref[k.spec_index] = min(d_ref.get(k.spec_index, k.d_px), k.d_px)
+    z = np.stack([-r / _scale(r) * (k.d_px / d_ref[k.spec_index]) ** SCALE_GAMMA[k.profile]
+                  for r, k in zip(resp, bank)])
     # best[i] = max over k of maximum_filter(z[k], 2*round(wf*max(d_i, d_k)/2)+1), computed exactly with 2L filters:
     # levels with d_k <= d_i share level i's window, and max commutes with a same-size maximum filter, so they
     # are one filter of their running maximum; levels with d_k > d_i use their own window, independent of i.
