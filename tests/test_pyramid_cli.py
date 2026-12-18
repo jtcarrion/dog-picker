@@ -91,3 +91,23 @@ def test_pyramid_output_reads_in_jolt(tmp_path):
 def test_parse_ring_rejects_zero_inner():
     with pytest.raises(SystemExit):
         parse_ring("0/120")
+
+
+@pytest.mark.parametrize("cmd", [["tilt", "--diameter", "160"], ["pyramid", "--blob", "160"]])
+def test_missing_input_is_a_clear_error(tmp_path, cmd):
+    with pytest.raises(SystemExit, match="TS_404.st: no such file"):
+        main([cmd[0], str(tmp_path / "TS_404.st"), *cmd[1:], "--out", str(tmp_path / "p")])
+
+
+def test_too_small_blob_error_names_the_blob(tmp_path):
+    st = tmp_path / "TS_7.st"
+    _write_mrc(st, np.stack([_scene(), _scene(1)]))
+    with pytest.raises(SystemExit, match="blob 1.2 px"):
+        main(["pyramid", str(st), "--blob", "12", "--out", str(tmp_path / "p")])
+
+
+def test_no_picks_warns(tmp_path, capsys):
+    st = tmp_path / "TS_7.st"
+    _write_mrc(st, np.stack([_scene(), _scene(1)]))
+    assert main(["pyramid", str(st), "--blob", "9000", "--out", str(tmp_path / "p")]) == 0
+    assert "no picks" in capsys.readouterr().err

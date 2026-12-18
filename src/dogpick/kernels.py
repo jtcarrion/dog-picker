@@ -58,6 +58,8 @@ def ring_geometry(d_in_px: float, d_out_px: float) -> tuple[float, float, float,
     r_in, r_out = d_in_px / 2.0, d_out_px / 2.0
     if not 0 <= r_in < r_out:
         raise ValueError(f"ring inner diameter {d_in_px} must be smaller than outer diameter {d_out_px}")
+    if r_in == 0 and r_out < MIN_WALL_PX:
+        raise ValueError(f"blob {d_out_px:.3g} px is too small to detect (needs at least {2 * MIN_WALL_PX:g} px)")
     if r_out - r_in < MIN_WALL_PX:
         raise ValueError(f"ring {d_in_px}/{d_out_px} px has a wall of {r_out - r_in:.2f} px (< {MIN_WALL_PX} px)")
     e = max(1.0, 0.1 * r_out)

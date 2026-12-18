@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
-"""``dogpick`` command line.
+"""Particle picking for cryo-ET tilt series; writes 2D-pick STAR files for JOLT.
 
     dogpick tilt TS_5.st --diameter 250 --out picks/                 # -> picks/TS_5/TS_5_picks.star
     dogpick tilt TS_5_01.mrc TS_5_02.mrc --diameter 250 --out_star picks/TS_5_picks.star
+    dogpick pyramid TS_5.st --blob 250 --ring 80/120 --out picks/     # blobs and/or rings, sizes in Angstrom
 
-``tilt`` picks every image independently with the per-tilt DoG (dogpick.tilt) and writes 2D-pick STARs in the
-format JOLT's ``import --picks_2d`` / ``detect_2d`` use.
+``tilt`` picks every image independently with the per-tilt DoG (dogpick.tilt); ``pyramid`` searches a bank of blob
+and ring kernels (dogpick.pyramid). Both write 2D-pick STARs in the format JOLT's ``import --picks_2d`` /
+``detect_2d`` use.
 """
 
 from __future__ import annotations
@@ -66,6 +68,12 @@ def _fmt(v: float, subpixel: bool):
     return f"{v:.2f}" if subpixel else int(round(v))
 
 
+def _warn_if_empty(rows, out) -> None:
+    if not rows:
+        print(f"warning: {out}: no picks; check the particle size (Angstrom) and the pixel size (--apix)",
+              file=sys.stderr)
+
+
 def _run_tilt(args: argparse.Namespace) -> int:
     stacks, images = [], []
     for f in args.inputs:
@@ -85,6 +93,7 @@ def _run_tilt(args: argparse.Namespace) -> int:
 
     def finish(out, rows, meta, t_start):
         write_picks_star(out, rows)
+        _warn_if_empty(rows, out)
         meta.update(dogpick_version=__version__, method="tilt", n_picks=len(rows),
                     seconds=round(time.perf_counter() - t_start, 3))
         Path(str(out) + ".json").write_text(json.dumps(meta, indent=2))
@@ -238,6 +247,7 @@ def _run_pyramid(args: argparse.Namespace) -> int:
 
     def finish(out, rows, meta, t_start):
         write_picks_star(out, rows, extra_columns=extra)
+        _warn_if_empty(rows, out)
         meta.update(dogpick_version=__version__, method="pyramid", n_picks=len(rows),
                     seconds=round(time.perf_counter() - t_start, 3))
         Path(str(out) + ".json").write_text(json.dumps(meta, indent=2))
@@ -285,6 +295,9 @@ def main(argv: list[str] | None = None) -> int:
     _add_tilt(sub)
     _add_pyramid(sub)
     args = parser.parse_args(argv)
+    for f in args.inputs:
+        if not Path(f).is_file():
+            raise SystemExit(f"{f}: no such file")
     if args.command == "tilt":
         return _run_tilt(args)
     if args.command == "pyramid":
